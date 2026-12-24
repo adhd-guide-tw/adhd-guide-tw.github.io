@@ -16,7 +16,7 @@ ADHD 光譜網站上的三個 AI 表單都呼叫這個服務。它拿著 key，�
 
 三個任務共用的規則在 `src/tasks.mjs` 的 `SYSTEM_PROMPT`，各任務的指令在 `src/task-catalog.mjs`。改之前先看依據，資料查證於 2026-11-01。
 
-危機處理。模型只看得到一則訊息，沒辦法追問，所以一出現風險訊號，就在同一則回答附上求助方式，不讓模型自己判斷輕重：聊天機器人對中等風險的判斷並不穩定（[Psychiatric Services 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC12856735)）。諮詢專線和頁面一樣只列 [1925](https://mohw.gov.tw/cp-16-50587-1.html)。不描述方法與致命程度，依據是 [WHO 的自殺報導指引](https://www.who.int/publications/i/item/9789240076846)與[衛福部對自殺防治法第 16 條的說明](https://www.mohw.gov.tw/dl-99285-84cb7ce4-c0e7-4d6c-b88f-a8bf7b196a85.html)。
+危機處理。模型只看得到一則訊息，沒辦法追問，一出現風險訊號就附上求助方式，不分輕重：聊天機器人對中等風險的判斷不穩（[Psychiatric Services 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC12856735)）；有立即危險或具體打算才停下原任務。諮詢專線和頁面一樣只列 [1925](https://mohw.gov.tw/cp-16-50587-1.html)。不描述方法與致命程度，依據是 [WHO 的自殺報導指引](https://www.who.int/publications/i/item/9789240076846)與[衛福部對自殺防治法第 16 條的說明](https://www.mohw.gov.tw/dl-99285-84cb7ce4-c0e7-4d6c-b88f-a8bf7b196a85.html)。
 
 用藥。methylphenidate 在台灣是[第三級管制藥品](https://mohw.gov.tw/cp-16-26925-1.html)，被濫用的興奮劑多半來自家人朋友（[FDA 2023](https://www.fda.gov/drugs/drug-safety-communications/fda-updating-warnings-improve-safe-use-prescription-stimulants-used-treat-adhd-and-other-conditions)），所以不給劑量建議，也不協助分享。台灣有 ADHD 適應症許可證的只有 methylphenidate 與 atomoxetine（思銳已註銷）。
 
