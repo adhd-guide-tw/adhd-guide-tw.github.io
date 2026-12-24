@@ -3,8 +3,9 @@
  * 收完回傳這一輪的思考、正文、結束原因與用量。
  *
  * 一律用串流（stream: true）：
- *   - xhigh 一輪最多 LLM_MAX_TOKENS（預設 8192 tokens），以實測約 46 tokens/s 計要三分鐘；串流才能
- *     邊收邊回報進度，也才分得出「還在想」和「卡死了」（閒置逾時）。
+ *   - xhigh 一輪最多 LLM_MAX_TOKENS（預設 8192 tokens），寫滿要兩分鐘以上（2026-12-24 實測單一請求
+ *     約 62 tokens/s，並行時更慢）；串流才能邊收邊回報進度，也才分得出「還在想」和「卡死了」
+ *     （閒置逾時）。
  *   - 被截斷時要知道是斷在思考還是斷在正文（generate.mjs 的接續策略不同），
  *     而思考內容只出現在串流的 delta.reasoning_content。
  *
@@ -342,8 +343,8 @@ export function classifyStatus(status) {
 // 壞了，不要無限累積（也免得之後 JSON.parse／redact 在事件迴圈上同步處理一大串）
 const MAX_LINE_CHARS = 1024 * 1024;
 const MAX_EVENT_CHARS = 1024 * 1024;
-// 上游沒照 max_tokens 停時用的上限：一個 token 最多算這麼多字元。2026-10-26 數過 Qwen3.8-27B-FP8
-// 的詞表，最長的 token 是 128 個空白（id 55036）。換 LLM_MODEL 要重量
+// 上游沒照 max_tokens 停時用的上限：一個 token 最多算這麼多字元。2026-12-24 數過 Qwen4-35B-A3B-FP8
+// （revision 4d35041f）的詞表，最長的 token 是 128 個空白（id 55036）。換 LLM_MODEL 要重量
 export const MAX_CHARS_PER_TOKEN = 128;
 // 一個回應另外多給的字元，max_tokens 很小的請求（探測只要 1 個 token）才不會被零頭卡住
 const RESPONSE_SLACK_CHARS = 4096;

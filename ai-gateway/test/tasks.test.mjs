@@ -67,7 +67,7 @@ test('defineTask：定義寫錯在啟動時就失敗', () => {
         [{ ...base, temperature: -0.1 }, /temperature/],
         [{ ...base, temperature: 2.5 }, /temperature/],
         [{ ...base, temperature: Number.NaN }, /temperature/],
-        [{ ...base, reasoningEffort: 'high' }, /reasoningEffort/],
+        [{ ...base, reasoningEffort: 'max' }, /reasoningEffort/],
         [{ ...base, reasoningEffort: 'XHIGH' }, /reasoningEffort/],
         [{ ...base, timeoutMs: 0 }, /timeoutMs/],
         [{ ...base, timeoutMs: 1.5 }, /timeoutMs/],

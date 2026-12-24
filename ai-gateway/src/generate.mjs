@@ -13,7 +13,8 @@
  *      - 文字任務：把已寫好的正文放回對話（assistant），請模型從斷點接著寫，用
  *        LLM_CONTINUATION_EFFORT：要做的只是把句子寫完，再開 xhigh 只會先花幾千 tokens
  *        想「該怎麼接」，反而更可能再被截斷。模型常把斷點前的幾個字再寫一次，接上前先
- *        去掉重疊（trimOverlap）。活體測試三輪拼接讀不出接縫。
+ *        去掉重疊（trimOverlap）。模型也常漏掉斷點上的換行，清單與小標黏在上一行時補回來
+ *        （joinAtSeam）。
  *      - JSON 任務：不拼接，整份重寫。活體測試拼接 JSON 會在字串中間接歪（上一輪停在
  *        "音樂結構分析，下一輪卻另開 "巴赫"），去重疊也救不了。改把未完成的草稿與思考筆記
  *        放回對話，用 LLM_CONTINUATION_EFFORT 加上原本的 response_format 重寫：不思考時
@@ -44,8 +45,9 @@
  *   接續正文的一輪去重疊後沒有新增看得見的字就以 stop 結束，也算沒有淨進展：答案還停在截斷的
  *   地方，不能當成寫完交出去。
  *
- * 每一輪都要放得進模型的 context（2026-10-31 實測 65536 tokens），「輸入 + max_tokens」超過就直接
- * 400，不會自動縮小。估算器（estimateTokens）依字元類別估，對常見中文與英文高估不少、對罕用字與
+ * 每一輪都要放得進模型的 context（65536 tokens）。輸入本身超過就 400；「輸入 + max_tokens」超過時，
+ * 有的後端回 400，有的收下並把輸出上限縮到剩餘空間（2026-12-24 實測是後者），所以兩種都要能處理，
+ * 規劃時仍讓總和放得進去。估算器（estimateTokens）依字元類別估，對常見中文與英文高估不少、對罕用字與
  * 數字可能低估，所以只拿它做第一步：
  *   - 第一輪：估算的可用額度有上限的九成以上就直接送；更少時先用 max_tokens=1 探一次，從
  *     usage.prompt_tokens 拿到精確的輸入 token 數再決定（探測是一次完整的 prefill，WinLab
@@ -64,8 +66,7 @@
  *     寫 24577）。
  *   - 上游不給 usage（探測成功卻沒有 prompt_tokens）時，這個任務不再探測，也不憑悲觀的估算判定
  *     放不下：改用樂觀的比例規劃，被拒就把比例調高（至少到下界推得出的值）再試，之後幾輪沿用。
- *   - usage 的數字不可能是真的（例如「輸入 + 這次的 max_tokens」超過 context 卻成功了）就當作
- *     沒有 usage，不拿來規劃。
+ *   - usage 的數字不可能是真的（例如「輸入 + 實際輸出」超過 context）就當作沒有 usage，不拿來規劃。
  *   探測帶著跟正式請求相同的參數（思考強度、response_format、temperature），用量照樣計入
  *   （WinLab 的 TPM 會算）。
  *
@@ -150,7 +151,7 @@ const CONTEXT_RETRIES = 2;
 const BLIND_CONTEXT_RETRIES = 3;
 // 第一輪估算的可用輸出額度至少有上限的這個比例，就不探測、照估算送
 const PROBE_THRESHOLD = 0.9;
-// WinLab 的文字輸入上限是 256 KiB（2026-10-21 實測回 400）；token 預算內通常遠低於這個值，
+// WinLab 的文字輸入上限是 512 KiB（超過回 400）；token 預算內通常遠低於這個值，
 // 這裡再擋一次
 const MAX_INPUT_BYTES = 240 * 1024;
 const MAX_BYTE_SHRINKS = 6;
@@ -363,13 +364,39 @@ export function trimOverlap(previous, next, { maxWindow = OVERLAP_WINDOW } = {})
     return next;
 }
 
+// 網頁逐行認清單、分隔線與小標（assets/js/ai-chat.js 的 markdownToHtml），接續的那一輪黏在上一行
+// 就不認得了。「2.」後面網頁不要求空格，但「3.5 小時」不是清單
+const BLOCK_MARKER = /^(?:[-*] |---|#{1,6} |(\d{1,2})\.(?!\d))/;
+// 目前收到的字還可能長成上面的記號或小標的 **，要再多收一點才看得出來
+const PARTIAL_MARKER = /^(?:-{1,2}|\d{1,2}\.?|#{1,6}|\*)?$/;
+
+/**
+ * 接續指示要模型緊接在最後一個字後面寫，它就常把斷點上的換行吃掉。next 直接以清單、分隔線或小標的
+ * 記號開頭、而 previous 停在一行寫完的地方時，在前面補一個換行。previous 以空白結尾的話，不是換行
+ * 已經在了、就是斷在一行中間，不動。斷在清單編號中間、模型接得不對（如「1111.」）也不處理：網頁用
+ * <ol> 自動編號，看不出來。
+ * @param {string} previous @param {string} next @returns {string}
+ */
+export function joinAtSeam(previous, next) {
+    if (!previous || /\s$/.test(previous)) return next;
+    const marker = BLOCK_MARKER.exec(next);
+    let broken = (marker !== null && /[。！？：]$/.test(previous)) || (next.startsWith('**') && /[。！？]$/.test(previous));
+    if (!broken && marker) {
+        // 清單項目不一定有句點：上一行是同一種清單的上一項也算寫完了
+        const lastLine = previous.slice(previous.lastIndexOf('\n') + 1);
+        if (marker[1]) broken = Number(/^(\d{1,2})\.(?!\d)/.exec(lastLine)?.[1]) + 1 === Number(marker[1]);
+        else broken = !/^[-*] /.test(marker[0]) || /^[-*] /.test(lastLine);
+    }
+    return broken ? `\n${next}` : next;
+}
+
 /**
  * 緩衝中的開頭，去重疊的結果還可能隨後面的字改變嗎？
  *   - 更長的重疊：目前的開頭（或去掉空白的版本）必須出現在前文結尾窗口內、而且不是貼著最後一個字
  *   - 英文詞的判斷（splitsLatinWord）：開頭以空白（不是換行）開頭、去掉空白後是單一個很短的英文詞、
  *     整段剛好是前文的結尾時，要看下一個字才知道詞有沒有結束
  * 兩者都不可能時，不論後面再來什麼，trimOverlap 的結果都不會變，可以馬上送出，不必等滿
- * OVERLAP_WINDOW 字（46 tokens/s 下約 30～40 秒不動）。
+ * OVERLAP_WINDOW 字（那樣畫面會停幾十秒不動）。
  */
 function overlapMayGrow(previous, pending) {
     const inner = previous.slice(-OVERLAP_WINDOW).slice(0, -1);
@@ -487,15 +514,15 @@ function utf8Bytes(value) {
 /**
  * 是不是被 vLLM 以 context 長度拒絕？是的話回傳 { limit, atLeast, exact? }。atLeast 只是下界
  * （vLLM 算的是「上限 − 要求的輸出 + 1」），不是實際的輸入大小，不能拿來算 max_tokens；
- * 新版 vLLM 的「your request has N input tokens」與舊版的「(N in the messages, …)」是精確值，
- * 放在 exact。
+ * 「your request has N input tokens」、「your prompt contains N input tokens」（沒有 at least；
+ * 2026-12-24 實測輸入本身就超過時的寫法）與舊版的「(N in the messages, …)」是精確值，放在 exact。
  */
 export function parseContextOverflow(err) {
     if (!(err instanceof UpstreamError) || err.status !== 400 || !err.detail) return null;
     const limit = err.detail.match(/maximum context length is (\d+)/i);
     if (!limit) return null;
     const atLeast = err.detail.match(/prompt contains at least (\d+) input tokens/i);
-    const exact = err.detail.match(/request has (\d+) input tokens/i) || err.detail.match(/\((\d+) in the messages/i);
+    const exact = err.detail.match(/(?:request has|prompt contains) (\d+) input tokens/i) || err.detail.match(/\((\d+) in the messages/i);
     return {
         limit: Number(limit[1]),
         atLeast: atLeast ? Number(atLeast[1]) : undefined,
@@ -1095,7 +1122,7 @@ export async function generate(config, request, hooks = {}) {
                     headResolved = true;
                     const buffered = head;
                     head = '';
-                    forward(trimOverlap(content, buffered));
+                    forward(joinAtSeam(content, trimOverlap(content, buffered)));
                 };
                 const accept = (text) => {
                     if (headResolved) {
@@ -1104,8 +1131,10 @@ export async function generate(config, request, hooks = {}) {
                     }
                     head += text;
                     // 窗口以去掉開頭空白後的長度計：trimOverlap 比對的就是那個版本。超過窗口一個字
-                    // 才定案：窗口剛好用滿時，英文詞有沒有結束要看下一個字
-                    if (head.replace(/^\s+/, '').length > OVERLAP_WINDOW || !overlapMayGrow(content, head)) resolveHead();
+                    // 才定案：窗口剛好用滿時，英文詞有沒有結束要看下一個字。重疊定了、剩下的字也看得出
+                    // 是不是清單記號了才放出去
+                    if (head.replace(/^\s+/, '').length > OVERLAP_WINDOW
+                        || (!overlapMayGrow(content, head) && !PARTIAL_MARKER.test(trimOverlap(content, head)))) resolveHead();
                 };
                 const feedText = (text) => {
                     for (const piece of text.split(/(\s+)/)) {
@@ -1218,6 +1247,8 @@ export async function generate(config, request, hooks = {}) {
                     const retries = config.continuationRetries ?? CONTINUATION_RETRIES;
                     const retryable = round > 1 && err instanceof UpstreamError && err.retryable && attempt < retries;
                     if (!retryable) throw attach(err, round);
+                    // 斷線前收到、還在等下一個字的換行也是正文：丟掉的話，重試寫的清單會黏在上一行
+                    if (!jsonMode && headResolved && started && whitespace && !isDegenerateRun(whitespace)) forward(whitespace);
                     // 這次嘗試已經送出去的正文收不回來：當成又截斷了一次，下一次從那裡接著寫（這段沒有
                     // 用量可查，比例不明）；還在緩衝的開頭直接丟掉，重試會再寫一次
                     if (!jsonMode && content.length > roundStart.length) {
@@ -1276,9 +1307,9 @@ export async function generate(config, request, hooks = {}) {
             const contentRatio = squeezed || tailDropped ? null : segmentRatio(contentTokensOf(roundUsage, result.reasoning), produced);
             if (!jsonMode && content.length > (contentMarks.at(-1)?.end ?? 0)) contentMarks.push({ end: content.length, ratio: contentRatio });
             const prompt = promptTokensOf(roundUsage);
-            // 成功的請求代表「輸入 + 這次的 max_tokens」放得進 context（WinLab 超過就 400、不會自動
-            // 縮小）：不合的數字不可能是真的，當作沒有 usage
-            if (prompt !== null && prompt + plan.maxTokens <= contextLimit) {
+            // 成功的請求代表「輸入 + 實際輸出」放得進 context；max_tokens 不算，WinLab 的後端可能把它
+            // 縮到剩餘空間後照樣成功。不合的數字不可能是真的，當作沒有 usage
+            if (prompt !== null && prompt + Math.max(1, tokenCount(roundUsage.completion_tokens)) <= contextLimit) {
                 if (plan.mode === 'fresh') {
                     // 題目的精確值只取原封不動送出原始 messages 的那一輪（之後幾輪含帶回的內容）。
                     // 接續輪的校正比例另有上下限，這裡沒有，所以小到不合理的數字直接不收

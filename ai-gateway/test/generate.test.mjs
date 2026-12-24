@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 
 import {
-    generate, trimOverlap, continueWritingPrompt, estimateTokens, parseContextOverflow, GenerationError,
+    generate, trimOverlap, joinAtSeam, continueWritingPrompt, estimateTokens, parseContextOverflow, GenerationError,
     clampTail, clampHeadTail,
     CONTINUE_THINKING_PROMPT, FORCE_ANSWER_PROMPT, REWRITE_JSON_PROMPT, REFORMAT_JSON_PROMPT, DEGENERATE_NUDGE, OVERLAP_WINDOW,
     jsonFormatPrompt,
@@ -137,8 +137,8 @@ const probeStep = (promptTokens) => ({ content: [], finish: 'length', usage: usa
 const promptOnly = (promptTokens) => ({ prompt_tokens: promptTokens });
 
 // 題目實際有 prompt 個 token 的任務：題目夠長、估算給不了完整額度，第一輪先探測到這個值，再以
-// 剩下的空間送出。之後的 usage 才合理（「輸入 + 第一輪的 max_tokens」不超過 context；不合理的
-// usage 會被當成沒給）
+// 剩下的空間送出。之後的 usage 才合理（「輸入 + 實際輸出」不超過 context；不合理的 usage 會被
+// 當成沒給）
 const bigTask = (prompt) => ({ messages: [{ role: 'user', content: '題'.repeat(22_000) }], probe: probeStep(prompt) });
 
 test('estimateTokens：依字元類別取上界（ASCII 字母 0.5、空白 0.3、其他 ASCII 1、漢字與全形 1.2、擴展區與 emoji 4、其他 3）', () => {
@@ -159,6 +159,14 @@ test('parseContextOverflow：認得 vLLM 經 LiteLLM 的 context 長度錯誤；
 test('parseContextOverflow：2026-10-31 WinLab 改成 65536 context 之後的訊息照樣認得', () => {
     const err = new UpstreamError('misconfigured', 'LLM 服務回應 HTTP 400', { status: 400, detail: WINLAB_OVERFLOW_2026_10_31 });
     assert.deepEqual(parseContextOverflow(err), { limit: 65536, atLeast: 65529 });
+});
+
+test('parseContextOverflow：2026-12-24 的訊息（your prompt contains N input tokens，沒有 at least）是精確值', () => {
+    const err = new UpstreamError('misconfigured', 'x', {
+        status: 400,
+        detail: "This model's maximum context length is 65536 tokens. However, your prompt contains 81023 input tokens, which exceeds this limit even without any output tokens.",
+    });
+    assert.deepEqual(parseContextOverflow(err), { limit: 65536, atLeast: undefined, exact: 81_023 });
 });
 
 test('trimOverlap：中文斷在詞中間、下一輪從整個詞重寫', () => {
@@ -864,7 +872,7 @@ test('思考筆記超長時依預算保留頭尾、省略中間；放得下時�
     assert.equal(small[1].messages[2].content, '【思考筆記（尚未完成）】\n筆記');
 });
 
-test('context 很大時改由 WinLab 的 256 KiB 輸入上限把關：縮到上限內，標籤保留', async () => {
+test('context 很大時改由閘道自己的 240 KiB 輸入上限把關：縮到上限內，標籤保留', async () => {
     const notes = 'abcdefgh'.repeat(40_000); // 320000 位元組
     const { calls } = await run([
         { thinking: [notes], finish: 'length' },
@@ -2671,7 +2679,7 @@ test('內容的組成改變（散文 → 數字表格）：各段用自己那一
     assert.ok(vllm.calls[2].messages[1].content.endsWith('1234567890\n'), '數字表格（最新的部分）整段保留');
 });
 
-test('不可能的 usage 當作沒給：prompt_tokens 比 context 還大、加上剛成功的 max_tokens 已超過 context、探測回報比 context 還大，都不拿來規劃', async () => {
+test('不可能的 usage 當作沒給：prompt_tokens 比 context 還大、加上實際輸出已超過 context、探測回報比 context 還大，都不拿來規劃', async () => {
     const huge = await run([
         { content: ['第一段'], finish: 'length', usage: usageOf(40_000, 8_192) },
         { content: ['第二段'], finish: 'stop' },
@@ -2682,7 +2690,7 @@ test('不可能的 usage 當作沒給：prompt_tokens 比 context 還大、加�
         { content: ['第一段'], finish: 'length', usage: usageOf(25_000, 8_192) },
         { content: ['第二段'], finish: 'stop' },
     ]);
-    assert.equal(impossible.calls[1].maxTokens, 8192, '25000 + 8192 超過 context 卻成功了：數字不可能是真的');
+    assert.equal(impossible.calls[1].maxTokens, 8192, '25000 + 實際輸出 8192 超過 context：數字不可能是真的');
     const probe = await run([
         { content: ['第一段'], finish: 'length' },
         { error: overflowError(24_577) },
@@ -3430,4 +3438,59 @@ test('探測回報小到不合理的輸入大小：當作拿不到精確值，�
     ], { request: { messages: big } });
     assert.equal(calls[0].maxTokens, 1);
     assert.ok(calls[1].maxTokens < 8192, `探測值 1 不合理，不能據此給滿額度（實際給了 ${calls[1].maxTokens}）`);
+});
+
+test('後端把輸出上限縮到剩餘空間後成功（輸入 + max_tokens 超過 context）：usage 照用', async () => {
+    const { calls } = await run([
+        { content: ['第一段'], finish: 'length', usage: usageOf(26_000, 6_768) },
+        { content: ['第二段'], finish: 'stop' },
+    ]);
+    assert.ok(calls[1].maxTokens < 32_768 - 26_000, `下一輪照 26000 的輸入規劃，實際 ${calls[1].maxTokens}`);
+});
+
+test('joinAtSeam：下一段以清單、分隔線或小標開頭，而前文停在一行寫完的地方時補換行', () => {
+    const joined = [
+        ['貼到文件最上面。', '2. 用 5 分鐘'],
+        ['1. 打開文件', '2. 存檔'],
+        ['- 主要困擾', '- 睡不好'],
+        ['可以這樣做：', '- 先開檔'],
+        ['沒有句點', '---'],
+        ['做完就停。', '**計時**'],
+        ['1.打開文件', '2.存檔'],
+        ['* 主要困擾', '* 睡不好'],
+        ['做完就停', '## 小提醒'],
+    ];
+    for (const [previous, next] of joined) assert.equal(joinAtSeam(previous, next), `\n${next}`, `${previous}｜${next}`);
+    const untouched = [
+        ['貼到文件最上面。\n', '2. 用 5 分鐘'],
+        ['請設 10', '- 25 分鐘'],
+        ['1. 打開文件', '5. 存檔'],
+        ['大約', '3.5 小時'],
+        ['請注意：', '**不要**自己停藥'],
+        ['大約需要。', '3.5 小時'],
+        ['評分是 4', '* 號代表必填'],
+        ['10. 整理書架。\n1', '1. 打開窗戶'],
+        ['打開文', '件'],
+        ['', '- 第一項'],
+    ];
+    for (const [previous, next] of untouched) assert.equal(joinAtSeam(previous, next), next, `${previous}｜${next}`);
+});
+
+test('接續輪漏掉換行就開下一個清單項目：補回換行，記號分好幾塊送來也一樣，串流與結果逐字一致', async () => {
+    const { result, streamed } = await run([
+        { content: ['1. 貼到文件最上面。'], finish: 'length' },
+        { content: ['2', '.', ' ', '用 5 分鐘想主題'], finish: 'stop' },
+    ]);
+    assert.equal(result.content, '1. 貼到文件最上面。\n2. 用 5 分鐘想主題');
+    assert.equal(streamed, result.content);
+});
+
+test('接續輪斷線前收到的換行不丟：重試寫的下一段不會黏在上一段', async () => {
+    const { result, streamed } = await run([
+        { content: ['第一段'], finish: 'length' },
+        { content: ['還沒完。', '\n\n'], thenError: new UpstreamError('unavailable', 'x', { retryable: true }) },
+        { content: ['第二段。'], finish: 'stop' },
+    ], { cfg: { retryBaseMs: 1 } });
+    assert.equal(result.content, '第一段還沒完。\n\n第二段。');
+    assert.equal(streamed, result.content);
 });

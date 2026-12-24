@@ -1,6 +1,6 @@
 # ai-gateway
 
-ADHD 光譜網站上的三個 AI 表單都呼叫這個服務。它拿著 key，代替瀏覽器呼叫 WinLab 自架的模型 `qwen3.8-27b-fp8`。
+ADHD 光譜網站上的三個 AI 表單都呼叫這個服務。它拿著 key，代替瀏覽器呼叫 WinLab 自架的模型 `qwen4-35b-a3b-fp8`。
 
 ```
 瀏覽器 → Tailscale Funnel → ai-gateway（k3s）→ WinLab
