@@ -116,6 +116,8 @@ test('每個任務的 system 訊息都有危機處理、用藥與格式的規則
         assert.match(system.content, /網頁不認得 # 標題/, task.id);
         // 有立即危險或具體打算時停下原任務，例如不把「自殺前先整理房間」拆成步驟
         assert.match(system.content, /說出打算怎麼做或什麼時候做，或在道別、交代後事時，回答寫完這一段就結束，不做原本的任務/, task.id);
+        // 急性危機會過去，那一陣拿不到打算用的東西比較有機會撐過去
+        assert.match(system.content, /他手邊有打算用的東西時，請他現在先交給信任的人保管/, task.id);
         // 只有念頭、沒有打算的人仍要得到原本要的幫助
         assert.match(system.content, /包括只是覺得活著沒意義、想消失或想死，寫完這一段照樣接著做原本的任務/, task.id);
     }
