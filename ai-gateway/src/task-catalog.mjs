@@ -2,6 +2,11 @@
 // 每個任務對應網站上一個 AI 表單，由 assets/js/ai-chat.js 呼叫。輸入的 maxLength 與頁面輸入框的
 // maxlength 相同，兩邊是否一致由 test/task-catalog.test.mjs 檢查。
 
+// Qwen4 照預設的 temperature 1.0 常在中文裡夾英文單字與簡體字（「药」「几歲」），多對一的簡體字 s2t 轉不了。
+// 2026-12-24 用常見問答實測（WinLab 當時用的是臨時的量化後端）：有夾雜字（白名單外的英文詞、Big5 沒有的字）
+// 的回答，1.0 是 28 篇中 24 篇、0.6 是 28 篇中 13 篇、0.3 是 16 篇中 5 篇。換模型或後端要重量。
+const TEMPERATURE = 0.3;
+
 /**
  * TASK_DEFINITIONS 是正式上線的任務，server.mjs 啟動時交給 createCatalog 逐一檢查。
  * 任務都不設 timeoutMs，沿用 LLM_TASK_TIMEOUT_MS：時限從拿到名額就開始算，WinLab 忙的時候光等
@@ -16,6 +21,7 @@ export const TASK_DEFINITIONS = [
             question: { label: '問題', maxLength: 500 },
         },
         maxOutputChars: 2400,
+        temperature: TEMPERATURE,
         instructions: [
             '回答使用者的「問題」。你看不到之前的對話，他也不能追問，所以這一則就要讓他拿到有用的答案。問題清楚就直接回答；意思不清楚時，照最可能的意思回答，並在開頭用一句話說明你是怎麼理解的。',
             '',
@@ -36,6 +42,7 @@ export const TASK_DEFINITIONS = [
             task: { label: '任務', maxLength: 200 },
         },
         maxOutputChars: 1600,
+        temperature: TEMPERATURE,
         instructions: [
             '使用者寫下一件讓他不知所措的「任務」。請把它變成現在就能開始的一小步，再接上幾個步驟。有 ADHD 的人卡住的通常不是不知道該做什麼，而是開始與持續，所以計畫要短，第一步要小。',
             '',
@@ -53,14 +60,16 @@ export const TASK_DEFINITIONS = [
         output: { type: 'markdown' },
     },
     {
-        // 資源工具箱（pages/toolbox.html）的「用 AI 整理看診筆記」。只整理不推論，思考用 medium 就夠：
-        // 2026-11-01 同一段筆記實測，xhigh 思考 6120 tokens、147 秒，medium 2230 tokens、60 秒，整理結果相同。
+        // 資源工具箱（pages/toolbox.html）的「用 AI 整理看診筆記」。只整理不推論，思考用 low 就夠。
+        // 2026-12-24 在 temperature 0.3 下用兩份筆記各跑 4 次：low 和 medium（Qwen4 當 high）整理得差不多，
+        // 危機資訊都在最前面、個資都沒有照抄；思考 tokens 中位數 241 對 1015，時間 23 秒對 47 秒。
         id: 'adhd-visit-notes',
-        reasoningEffort: 'medium',
+        reasoningEffort: 'low',
         input: {
             notes: { label: '雜亂筆記', maxLength: 2000 },
         },
         maxOutputChars: 8000,
+        temperature: TEMPERATURE,
         instructions: [
             '使用者準備第一次看精神科或兒童青少年精神科，可能想評估 ADHD。他寫下了一段「雜亂筆記」，請把它整理成一份帶去給醫師看的看診筆記。你的工作只有整理：不診斷，不判斷符不符合 ADHD，不數症狀，也不給治療或用藥建議。',
             '',

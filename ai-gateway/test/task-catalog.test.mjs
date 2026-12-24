@@ -138,3 +138,7 @@ test('adhd-faq：健保給付照 1.3.5 的年齡條件回答', () => {
     assert.match(instructions, /短效 methylphenidate 錠劑（10 毫克與 20 毫克）健保有給付/);
     assert.match(instructions, /思專定是口服液，只給付 6 到 18 歲/);
 });
+
+test('每個正式任務都帶 temperature：沒帶的話 WinLab 用模型的 1.0，回答常夾雜英文與簡體字', () => {
+    for (const task of catalog.values()) assert.equal(task.temperature, 0.3, task.id);
+});

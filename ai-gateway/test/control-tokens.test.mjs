@@ -21,6 +21,7 @@ test('DeepSeek 的全形直線符號、Gemma 的回合標記、Llama 2／Mistral
 
 test('Qwen 的思考與工具標記（大小寫都算）', () => {
     assert.equal(neutralizeControlTokens('<think>想</think><TOOL_CALL><tools>'), '＜think＞想＜/think＞＜TOOL_CALL＞＜tools＞');
+    assert.equal(neutralizeControlTokens('<tts_pad><tts_text_bos><tts_text_eod><tts_text_bos_single>'), '＜tts_pad＞＜tts_text_bos＞＜tts_text_eod＞＜tts_text_bos_single＞');
 });
 
 test('一般的文字不動：比較符號、HTML、直線、方括號', () => {
