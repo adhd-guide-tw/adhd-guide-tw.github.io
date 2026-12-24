@@ -114,6 +114,10 @@ test('每個任務的 system 訊息都有危機處理、用藥與格式的規則
         assert.doesNotMatch(system.content, /免費/, task.id);
         assert.match(system.content, /第三級管制藥品/, task.id);
         assert.match(system.content, /網頁不認得 # 標題/, task.id);
+        // 有立即危險或具體打算時停下原任務，例如不把「自殺前先整理房間」拆成步驟
+        assert.match(system.content, /說出打算怎麼做或什麼時候做，或在道別、交代後事時，回答寫完這一段就結束，不做原本的任務/, task.id);
+        // 只有念頭、沒有打算的人仍要得到原本要的幫助
+        assert.match(system.content, /包括只是覺得活著沒意義、想消失或想死，寫完這一段照樣接著做原本的任務/, task.id);
     }
 });
 
@@ -137,6 +141,12 @@ test('adhd-faq：健保給付照 1.3.5 的年齡條件回答', () => {
     assert.match(instructions, /6 到 18 歲時已經用這類藥治療半年以上/);
     assert.match(instructions, /短效 methylphenidate 錠劑（10 毫克與 20 毫克）健保有給付/);
     assert.match(instructions, /思專定是口服液，只給付 6 到 18 歲/);
+    assert.match(instructions, /41 歲以上才第一次診斷的，只說 1\.3\.5 沒有寫給付條件.*不要自己推論成有給付或要自費/);
+});
+
+// 看診筆記是帶去給醫師的，危急的人更需要；停下原任務的安全規則不套用
+test('adhd-visit-notes：危急時筆記照樣整理', () => {
+    assert.match(catalog.get('adhd-visit-notes').instructions, /看診筆記也照樣整理完/);
 });
 
 test('每個正式任務都帶 temperature：沒帶的話 WinLab 用模型的 1.0，回答常夾雜英文與簡體字', () => {
